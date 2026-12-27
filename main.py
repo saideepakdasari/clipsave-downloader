@@ -452,7 +452,7 @@ async def proxy_download(
         referer: str = Query(""),
         user_agent: str = Query("")
 ):
-    safe_filename = "".join(c for c in title if c.isalnum() or c in (' ', '-', '_')).rstrip() or "video"
+    safe_filename = "".join(c for c in title if c.isascii() and (c.isalnum() or c in (' ', '-', '_'))).strip() or "video"
     client_ip = request.client.host if request.client else "Unknown"
     browser_ua = request.headers.get("user-agent", "Unknown")
     quality_tag = f"{height}p" if height else "Best Quality"
