@@ -8,6 +8,7 @@ import imageio_ffmpeg
 import sqlite3
 from datetime import datetime
 import os
+import re
 import uuid
 import tempfile
 
@@ -40,6 +41,69 @@ def parse_device_and_browser(ua: str) -> str:
         browser = "Browser"
 
     return f"{device} ({browser})"
+
+# --- Helper: X (Twitter) Fallback via FxTwitter / VxTwitter ---
+def fetch_x_fallback(url: str):
+    match = re.search(r"status/(\d+)", url)
+    if not match:
+        return None
+    tweet_id = match.group(1)
+    headers = {"User-Agent": "ClipSaveDownloader/1.0"}
+
+    with httpx.Client(timeout=15.0, headers=headers, follow_redirects=True) as client:
+        # Primary: FxTwitter API (free, no key, works on Render)
+        try:
+            res = client.get(f"https://api.fxtwitter.com/status/{tweet_id}")
+            if res.status_code == 200:
+                data = res.json()
+                tweet = data.get("tweet") or {}
+                videos = (tweet.get("media") or {}).get("videos") or []
+                if videos:
+                    v = videos[0]
+                    return {
+                        "title": (tweet.get("text") or "X Video")[:80].strip(),
+                        "thumbnail": v.get("thumbnail_url", ""),
+                        "platform": "Twitter",
+                        "formats": [{
+                            "quality": f"{v.get('height')}p HD" if (v.get("height") or 0) >= 720 else "Best Available Quality",
+                            "ext": "mp4",
+                            "size": "Direct MP4 (No Merge)",
+                            "is_merged": False,
+                            "height": v.get("height") or 0,
+                            "source_url": url,
+                            "url": v.get("url", ""),
+                            "headers": {}
+                        }]
+                    }
+        except Exception:
+            pass
+
+        # Backup: VxTwitter API
+        try:
+            res = client.get(f"https://api.vxtwitter.com/i/status/{tweet_id}")
+            if res.status_code == 200:
+                data = res.json()
+                for item in (data.get("media_extended") or []):
+                    if item.get("type") == "video" and item.get("url"):
+                        return {
+                            "title": (data.get("text") or "X Video")[:80].strip(),
+                            "thumbnail": item.get("thumbnail_url", ""),
+                            "platform": "Twitter",
+                            "formats": [{
+                                "quality": "Best Available Quality",
+                                "ext": "mp4",
+                                "size": "Direct MP4 (No Merge)",
+                                "is_merged": False,
+                                "height": 0,
+                                "source_url": url,
+                                "url": item.get("url"),
+                                "headers": {}
+                            }]
+                        }
+        except Exception:
+            pass
+
+    return None
 
 # --- SQLite Database Setup ---
 def init_db():
@@ -367,6 +431,13 @@ def extract_video_info(req: VideoRequest, request: Request):
     except HTTPException:
         raise
     except Exception as e:
+        if any(d in req.url.lower() for d in ("x.com", "twitter.com")):
+            fallback = fetch_x_fallback(req.url)
+            if fallback:
+                client_ip = request.client.host if request.client else "Unknown"
+                user_agent = request.headers.get("user-agent", "Unknown")
+                log_event("LINK_SEARCHED", client_ip, user_agent, "Twitter", fallback["title"], "-", req.url)
+                return fallback
         raise HTTPException(status_code=400, detail=f"Could not fetch video: {str(e)}")
 
 @app.get("/api/download")
